@@ -1,0 +1,88 @@
+# SDL Filter Challenge
+
+Build a **universal camera filter** for a self-driving lab. A robot (Opentrons OT-2) mixes red, yellow, blue and white
+paint in a 24-well plate, a phone camera photographs the plate, and an optimiser (CEID) chooses the next recipe from the
+colour it reads. If the light changes, or a hand passes in front of the camera, the optimiser is fooled.
+
+**The problem, in our own data.** Before each production run we measure the target recipe in a few reference wells.
+During production, CEID proposed **exactly the target recipe** in all three runs below, and the camera said it was
+3.4 to 7 ΔE00 away from the target when it should have been about 0. In the same runs, wrong recipes scored better.
+
+| Run | Exact target recipe made at | Camera read it as | What changed |
+|---|---|---|---|
+| Green, 28 Oct | trial 12 (well B6) | 3.6 ΔE00 from the reference | the light: the white plate plastic itself moved 4.4 ΔE00 |
+| Orange, 29 Oct | trial 14 (well C2) | 5.0 ΔE00 | the light (plastic moved 3.9) and a red channel near its limit |
+| Blue, 29 Oct | trial 24 (well B6) | 3.5 ΔE00 | not the overall light: the well was washed and reused |
+
+**Your task:** a filter that corrects each photo so that the same liquid always reads the same colour (whatever the light,
+the time, or where on the plate it is), different liquids stay different, and spoiled wells are recognised.
+
+## What you write
+
+One Python file with one function:
+
+```python
+def correct(image, info):
+    # image: numpy uint8 array, height x width x 3, RGB (a 1280 x 720 photo of the whole plate)
+    # info:  {"wells":   {"A1": [x, y], ..., "D6": [x, y]}   centre of each well, in pixels
+    #         "radius":  {"A1": r, ...}                      radius of the circle that is read
+    #         "plastic": [226, 222, 216]}                    how the white plate plastic looks in good light
+    return image                    # the corrected photo: same shape, uint8
+    # or: return image, ["C2"]      # ... and the wells you do not trust (glare, a hand, a shadow, a pipette tip)
+```
+
+Allowed: Python 3.11+, `numpy`, `scipy`, `opencv-python-headless`, `pillow`, `scikit-image`. No internet, no files:
+everything your filter needs must be in your one file (small tables of numbers are fine). At most 10 seconds per photo.
+
+This is the same function the live robot platform calls, so a good filter can go straight onto the real camera.
+
+## Start
+
+```bash
+git clone https://github.com/souhilsid/SDL-Filter-Challenge
+cd SDL-Filter-Challenge
+pip install -r requirements.txt
+python evaluate.py starter_filter.py            # the photos as they are
+python evaluate.py starter_filter.py --hard     # like the leaderboard: new light and planted anomalies
+```
+
+Or open [notebook.ipynb](notebook.ipynb) in Google Colab.
+
+## The data
+
+`data/` holds 435 photos of three production runs and three 24-hour recordings, with the recipe in every well. See
+[data/README.md](data/README.md) for what is in it and what we know about it.
+
+## How you are scored
+
+The same code for you and for the leaderboard ([scoring.py](scoring.py)). Wells are read for everybody in the same way: the
+median colour inside the well's circle, after your filter. Colour differences are CIEDE2000 (ΔE00).
+
+| | What | Camera as is | Starter filter |
+|---|---|---|---|
+| **Match** | the exact target recipe made during production against the reference wells (average of the 3 runs) | 5.2 | 3.9 |
+| **Stable** | the same liquid photographed again: up to 10 minutes later in production, up to 24 h in the recordings (95th percentile) | 4.1 | 2.7 |
+| **Kept** | how much of the difference between different recipes you keep (85 % needed) | 100 % | 106 % |
+| **Flags** | F1 of the wells you name as spoiled: a hand, glare, a shadow, text, a pipette tip (real ones, and on the leaderboard planted ones). Spoiled wells never count in Match and Stable | 0 | 0 |
+
+**Score = Match + Stable / 2 + 20 × max(0, 0.85 − Kept) + 2 × (1 − Flags)**, lower is better.
+On the plain photos the camera as is scores 9.2 and the starter 7.2; on the leaderboard 14.4 and 9.8. A filter that
+paints every well the same colour scores about 45: it keeps nothing.
+
+**What is realistic:** the reference wells of one recipe, made one by one and photographed together, already differ from
+each other by about 1 to 2.5 ΔE00 (pipetting and position). Getting Match close to that is excellent. Nobody can promise 0.5.
+
+## The leaderboard
+
+Upload your file on the challenge site (link from the organisers). The leaderboard scores it on **photos you do not
+have**: other frames of the same captures, taken seconds or minutes apart, each with **new light** and **planted
+anomalies**. So tuning to the exact photos in `data/` does not help; a filter that understands light does. Your best
+submission counts. A few uploads per hour.
+
+**The leaderboard is not the final result.** The organisers test the best filters live: on the robot, with the DroidCam,
+in real production runs.
+
+## Rules
+- Your filter must work on a photo it has never seen: no lists of photos, file names or hashes.
+- Do not paint wells with a colour you looked up: the final test uses new recipes and new light.
+- One team, one account. Be kind to the server.
