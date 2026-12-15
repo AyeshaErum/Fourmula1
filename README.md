@@ -87,15 +87,19 @@ paints every well the same colour scores about 45: it keeps nothing.
 **What is realistic:** the reference wells of one recipe, made one by one and photographed together, already differ from
 each other by about 1 to 2.5 ΔE00 (pipetting and position). Getting Match close to that is excellent. Nobody can promise 0.5.
 
-## The leaderboard
+## The leaderboard and the final
 
-Upload your file on the challenge site (link from the organisers). The leaderboard scores it on **photos you do not
-have**: other frames of the same captures, taken seconds or minutes apart, each with **new light** and **planted
-anomalies**. So tuning to the exact photos in `data/` does not help; a filter that understands light does. Your best
-submission counts. A few uploads per hour.
+Sign up your team on the challenge website (link from the organisers): team name, members, and the **link to your
+filter's GitHub repository** (only the organisers see it; add a short README: how your filter works and how to run it).
+Upload your filter there: a `.py` file or a `.zip`.
 
-**The leaderboard is not the final result.** The organisers test the best filters live: on the robot, with the DroidCam,
-in real production runs.
+The leaderboard scores your upload on **photos you do not have**: other frames of the same captures, taken seconds or
+minutes apart, each with **new light** and **planted anomalies**. So tuning to the exact photos in `data/` does not help;
+a filter that understands light does. Your best upload counts. A few uploads per hour.
+
+**The leaderboard is a guide, not the final result.** The organisers take the best filters and **test them by hand**:
+live on the Opentrons OT-2 with the DroidCam camera, in real production runs with new colours and new light. The final
+ranking comes from that test.
 
 ## Rules
 - Your filter must work on a photo it has never seen: no lists of photos, file names or hashes.
