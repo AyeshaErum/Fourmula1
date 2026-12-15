@@ -31,8 +31,23 @@ def correct(image, info):
     # or: return image, ["C2"]      # ... and the wells you do not trust (glare, a hand, a shadow, a pipette tip)
 ```
 
-Allowed: Python 3.11+, `numpy`, `scipy`, `opencv-python-headless`, `pillow`, `scikit-image`. No internet, no files:
-everything your filter needs must be in your one file (small tables of numbers are fine). At most 10 seconds per photo.
+Upload **one `.py` file**, or **a `.zip`** with `filter.py` and your own files: a trained model, tables (up to 50 MB).
+Inside `filter.py`, find your files with `os.path.join(os.path.dirname(__file__), "model.onnx")`.
+
+**What the leaderboard can run** (Python 3.12, Linux, CPU, exact versions in
+[requirements-leaderboard.txt](requirements-leaderboard.txt)):
+
+| | |
+|---|---|
+| Image processing | `numpy`, `scipy`, `opencv-python-headless`, `pillow`, `scikit-image` |
+| Machine learning | `torch` (PyTorch, CPU) and `onnxruntime` |
+| Limits | 10 s per photo, about 8 GB of memory, no internet, no GPU |
+
+**Other tools:** train with anything, then **export to ONNX**: PyTorch, TensorFlow, Keras, scikit-learn and MATLAB all can.
+See [examples/onnx_model](examples/onnx_model) for a complete example (model + filter.py), and test your zip at home with
+`python evaluate.py my_filter.zip`. Other languages (MATLAB, C++, R) must be exported to ONNX or wrapped in Python.
+Ideas that are not software (a light box, a colour card, camera settings) cannot be scored here: bring them to the final
+live test.
 
 This is the same function the live robot platform calls, so a good filter can go straight onto the real camera.
 
@@ -41,7 +56,7 @@ This is the same function the live robot platform calls, so a good filter can go
 ```bash
 git clone https://github.com/souhilsid/SDL-Filter-Challenge
 cd SDL-Filter-Challenge
-pip install -r requirements.txt
+pip install -r requirements.txt                 # or requirements-leaderboard.txt: everything the leaderboard has
 python evaluate.py starter_filter.py            # the photos as they are
 python evaluate.py starter_filter.py --hard     # like the leaderboard: new light and planted anomalies
 ```
