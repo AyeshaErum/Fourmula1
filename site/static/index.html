@@ -131,9 +131,10 @@ async function renderTeam() {
       <p class="muted small">${me.members.map(esc).join(" · ")}</p>
       <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload your filter">
         <strong id="drop-title"></strong>
-        <div class="small muted">One Python file with correct(image, info). Up to ${me.limits.per_hour} uploads an hour, ${me.limits.per_day} a day. Test first with evaluate.py.</div>
+        <div class="small muted">A .py file with correct(image, info), or a .zip with filter.py and your model files (ONNX, PyTorch; up to 50 MB).
+          Up to ${me.limits.per_hour} uploads an hour, ${me.limits.per_day} a day. Test first with evaluate.py.</div>
       </div>
-      <input type="file" id="file" accept=".py,text/x-python" hidden>
+      <input type="file" id="file" accept=".py,.zip,text/x-python,application/zip" hidden>
       <div id="msg"></div>
     </section>
     <section class="card">
@@ -153,7 +154,7 @@ async function renderTeam() {
     drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) send(e.dataTransfer.files[0]); };
     input.onchange = () => { if (input.files[0]) send(input.files[0]); input.value = ""; };
   }
-  $("#drop-title").textContent = busy ? "Scoring your last upload…" : "Drop your filter (.py) here, or click to choose it";
+  $("#drop-title").textContent = busy ? "Scoring your last upload…" : "Drop your filter (.py or .zip) here, or click to choose it";
   $("#subs").innerHTML = me.submissions.length ? me.submissions.map((s) => `<tr><td class="small">${when(s.at)}</td><td>${esc(s.filename)}</td>
           <td><span class="pill ${s.status}">${s.status === "running" ? "scoring" : s.status}</span>${s.status === "running" && s.error ? `<div class="small muted">${esc(s.error)}</div>` : ""}</td>
           ${s.result ? `<td class="num score">${fmt(s.result.score)}</td><td class="num">${fmt(s.result.match)}</td><td class="num">${fmt(s.result.stable)}</td><td class="num">${pct(s.result.kept)}</td><td class="num">${fmt(s.result.flags_f1)}</td>`
@@ -162,8 +163,12 @@ async function renderTeam() {
   async function send(file) {
     $("#msg").innerHTML = "";
     try {
-      if (!file.name.endsWith(".py")) throw new Error("Choose a .py file.");
-      await call("/api/submit", { filename: file.name, code: await file.text() });
+      if (!/\.(py|zip)$/i.test(file.name)) throw new Error("Choose a .py file, or a .zip with filter.py and your model files.");
+      $("#msg").innerHTML = `<p class="muted">Uploading ${esc(file.name)}…</p>`;
+      const r = await fetch("/api/submit?filename=" + encodeURIComponent(file.name), { method: "POST", body: file,
+        headers: { "Content-Type": "application/octet-stream", Authorization: "Bearer " + token } });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || (r.status === 413 ? "The file is too large." : "Upload failed."));
       $("#msg").innerHTML = `<p class="ok">Uploaded. Scoring takes a few minutes; this page updates by itself.</p>`;
       setTimeout(render, 800);
     } catch (e) { $("#msg").innerHTML = `<p class="error">${esc(e.message)}</p>`; }

@@ -9,6 +9,8 @@ import struct
 import sys
 import traceback
 
+MEMORY_GIB = int(os.environ.get("FILTER_MEMORY_GIB", "8"))  # address space: PyTorch and ONNX Runtime reserve a lot of it
+
 
 def limit():
     try:
@@ -16,7 +18,7 @@ def limit():
     except ImportError:
         return  # Windows, local trial only
     gib = 1024 ** 3
-    for what, value in ((resource.RLIMIT_AS, 3 * gib), (resource.RLIMIT_FSIZE, 20 * 1024 ** 2), (resource.RLIMIT_CPU, 1200),
+    for what, value in ((resource.RLIMIT_AS, MEMORY_GIB * gib), (resource.RLIMIT_FSIZE, 100 * 1024 ** 2), (resource.RLIMIT_CPU, 1500),
                         (resource.RLIMIT_CORE, 0)):
         resource.setrlimit(what, (value, value))
 
@@ -37,13 +39,16 @@ def send(stream, header, data=b""):
     stream.flush()
 
 
-def main(path):
+def main(folder):
     limit()
+    os.chdir(folder)  # the team's own files (a model, tables), read-only
+    sys.path.insert(0, folder)
+    path = os.path.join(folder, "filter.py")
     channel_in, channel_out = sys.stdin.buffer, os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     sys.stdout = sys.stderr  # the filter's own print() goes to the log, not into the channel
     import numpy as np
     try:
-        scope = {"__name__": "team_filter", "__file__": "filter.py"}
+        scope = {"__name__": "team_filter", "__file__": path}
         exec(compile(open(path, encoding="utf-8").read(), "filter.py", "exec"), scope)
         correct = scope.get("correct")
         if not callable(correct):

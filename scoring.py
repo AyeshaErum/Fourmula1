@@ -228,9 +228,46 @@ def score(correct, folder, light=False, anomalies=False, seed=0, progress=None, 
     return out
 
 
+MAX_ZIP, MAX_UNPACKED, MAX_FILES = 50 * 1024 ** 2, 200 * 1024 ** 2, 200
+
+
+def unpack(zip_path, dest):
+    """A team's zip: filter.py at the top (or in one top folder) and its own files (a model, tables). Returns the folder
+    that holds filter.py. Refuses anything that could write outside dest."""
+    import zipfile
+    if os.path.getsize(zip_path) > MAX_ZIP:
+        raise ValueError(f"the zip is larger than {MAX_ZIP // 1024 ** 2} MB")
+    with zipfile.ZipFile(zip_path) as z:
+        items = [i for i in z.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")]
+        if len(items) > MAX_FILES or sum(i.file_size for i in items) > MAX_UNPACKED:
+            raise ValueError(f"the zip may hold at most {MAX_FILES} files and {MAX_UNPACKED // 1024 ** 2} MB unpacked")
+        for i in items:
+            name = i.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/") or ":" in name or (i.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError(f"not allowed in the zip: {i.filename}")
+        entries = [i.filename for i in items if i.filename.replace("\\", "/").split("/")[-1] == "filter.py" and i.filename.count("/") <= 1]
+        if len(entries) != 1:
+            raise ValueError("the zip needs exactly one filter.py, at the top or in one folder")
+        for i in items:
+            target = os.path.join(dest, *i.filename.replace("\\", "/").split("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with z.open(i) as src, open(target, "wb") as out:
+                out.write(src.read())
+    return os.path.dirname(os.path.join(dest, *entries[0].split("/")))
+
+
 def load_filter(path):
-    scope = {"__name__": "team_filter", "__file__": path}
-    exec(compile(open(path, encoding="utf-8").read(), os.path.basename(path), "exec"), scope)
+    """Your filter: a .py file, a folder with filter.py, or a .zip with filter.py and its model files.
+    Inside filter.py, find your own files with: os.path.join(os.path.dirname(__file__), "model.onnx")."""
+    import sys
+    import tempfile
+    if path.lower().endswith(".zip"):
+        path = unpack(path, tempfile.mkdtemp(prefix="filter_"))
+    entry = os.path.join(path, "filter.py") if os.path.isdir(path) else path
+    entry = os.path.abspath(entry)
+    sys.path.insert(0, os.path.dirname(entry))
+    scope = {"__name__": "team_filter", "__file__": entry}
+    exec(compile(open(entry, encoding="utf-8").read(), entry, "exec"), scope)
     if not callable(scope.get("correct")):
         raise ValueError("the file needs a function correct(image, info)")
     return scope["correct"]

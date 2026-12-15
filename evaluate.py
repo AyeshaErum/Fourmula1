@@ -2,6 +2,7 @@
 
     python evaluate.py starter_filter.py                  the photos as they are
     python evaluate.py starter_filter.py --hard           like the leaderboard: new light and planted anomalies
+    python evaluate.py my_filter.zip                      a zip (or a folder) with filter.py and your model files
 """
 import argparse
 import os

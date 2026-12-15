@@ -6,6 +6,7 @@ Each upload is scored on photos the teams do not have (site/state/leaderboard/),
 by the same scoring.py the teams run at home. The team's code runs in a sandbox: no network, no files, only the photo it
 is given. The organisers download the filters for the final, live test.
 """
+import glob
 import hashlib
 import hmac
 import io
@@ -43,8 +44,8 @@ ADMIN_PASSWORD = os.environ.get("FILTER_SITE_ADMIN_PASSWORD", "")
 SIGNUP_CODE = os.environ.get("FILTER_SITE_SIGNUP_CODE", "")
 SANDBOX = os.environ.get("FILTER_SITE_SANDBOX", "bwrap")  # "bwrap" on the server; "none" only to try it on your own computer
 PER_HOUR, PER_DAY = int(os.environ.get("FILTER_SITE_PER_HOUR", "3")), int(os.environ.get("FILTER_SITE_PER_DAY", "12"))
-PHOTO_LIMIT_S, TOTAL_LIMIT_S = 10.0, 20 * 60
-MAX_FILE = 300_000
+PHOTO_LIMIT_S, TOTAL_LIMIT_S, START_LIMIT_S = 10.0, 25 * 60, 180.0
+MAX_PY = 300_000
 
 
 def now():
@@ -115,12 +116,12 @@ def who(request):
 
 
 # ------------------------------------------------------------------ running a team's filter
-def sandbox_command(filter_path):
+def sandbox_command(folder):
     runner = os.path.join(SITE, "runner.py")
     if SANDBOX == "none":
         if os.environ.get("FILTER_SITE_UNSAFE_LOCAL") != "1":
             raise RuntimeError("FILTER_SITE_SANDBOX=none runs uploaded code unprotected: only with FILTER_SITE_UNSAFE_LOCAL=1, on your own computer")
-        return [sys.executable, "-I", runner, filter_path]
+        return [sys.executable, "-I", runner, folder]
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("bubblewrap is not installed (sudo apt install bubblewrap)")
@@ -133,23 +134,23 @@ def sandbox_command(filter_path):
     for prefix in sorted({sys.prefix, sys.base_prefix, os.path.dirname(np.__path__[0])}):
         if not prefix.startswith("/usr"):
             cmd += ["--ro-bind", prefix, prefix]
-    cmd += ["--ro-bind", runner, "/sandbox/runner.py", "--ro-bind", filter_path, "/sandbox/filter.py", "--proc", "/proc", "--dev", "/dev",
+    cmd += ["--ro-bind", runner, "/sandbox/runner.py", "--ro-bind", folder, "/sandbox/team", "--proc", "/proc", "--dev", "/dev",
             "--tmpfs", "/tmp", "--chdir", "/tmp", "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin",
             "--setenv", "OMP_NUM_THREADS", "2", "--setenv", "OPENBLAS_NUM_THREADS", "2",
-            sys.executable, "-I", "/sandbox/runner.py", "/sandbox/filter.py"]
+            sys.executable, "-I", "/sandbox/runner.py", "/sandbox/team"]
     return cmd
 
 
 class TeamFilter:
     """Looks like correct(image, info) to scoring.py; really a message to the sandboxed process."""
 
-    def __init__(self, filter_path):
-        self.proc = subprocess.Popen(sandbox_command(filter_path), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    def __init__(self, folder):
+        self.proc = subprocess.Popen(sandbox_command(folder), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      env={"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")})
         self.replies, self.log = queue.Queue(), []
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_log, daemon=True).start()
-        header, _ = self._reply(60)
+        header, _ = self._reply(START_LIMIT_S)  # importing PyTorch and loading a model can take a while
         if "error" in header:
             raise ValueError(header["error"])
 
@@ -196,7 +197,7 @@ class TeamFilter:
 
 
 def evaluate(sub):
-    path = os.path.join(store.folder, "filters", f"{sub['id']}.py")
+    path = os.path.join(store.folder, "filters", str(sub["id"]))
     started, team_filter = time.time(), None
 
     def watch(done, total):
@@ -206,6 +207,7 @@ def evaluate(sub):
             store.x("UPDATE submissions SET error=? WHERE id=?", (f"{done} of {total} photos", sub["id"]))
     try:
         team_filter = TeamFilter(path)
+        store.x("UPDATE submissions SET error='filter loaded' WHERE id=?", (sub["id"],))
         result = scoring.score(team_filter, PHOTOS, light=True, anomalies=True, seed=store.seed, progress=watch, time_limit_s=PHOTO_LIMIT_S)
         if not all(np.isfinite([result["match"], result["stable"], result["score"]])):
             raise ValueError("the score could not be computed")
@@ -306,18 +308,16 @@ def my_team(s):
             "limits": {"per_hour": PER_HOUR, "per_day": PER_DAY}}
 
 
-def submit(s, body):
+def submit(s, filename, raw):
+    """One .py file, or a .zip with filter.py and the team's own files (a model, tables)."""
     if s["admin"]:
         raise ValueError("Sign in as a team to upload.")
-    code, filename = body.get("code"), os.path.basename(str(body.get("filename") or "filter.py"))[:80]
-    if not isinstance(code, str) or not code.strip() or len(code.encode()) > MAX_FILE:
-        raise ValueError(f"Upload one Python file of up to {MAX_FILE // 1000} KB.")
-    try:
-        compile(code, filename, "exec")
-    except SyntaxError as exc:
-        raise ValueError(f"Python syntax error, line {exc.lineno}: {exc.msg}") from None
-    if not re.search(r"^def correct\s*\(", code, re.M):
-        raise ValueError("The file needs a function: def correct(image, info):")
+    filename = re.sub(r"[^\w.\- ]", "_", os.path.basename(filename or "filter.py"))[:80]
+    kind = os.path.splitext(filename)[1].lower()
+    if kind not in (".py", ".zip"):
+        raise ValueError("Upload a .py file, or a .zip with filter.py and your model files.")
+    if not raw or len(raw) > (MAX_PY if kind == ".py" else scoring.MAX_ZIP):
+        raise ValueError("Up to 300 KB for a .py file, 50 MB for a zip.")
     busy = store.q("SELECT count(*) n FROM submissions WHERE team=? AND status IN ('queued','running')", (s["team"],), one=True)["n"]
     if busy:
         raise ValueError("Your previous upload is still being scored. Wait for it.")
@@ -325,10 +325,34 @@ def submit(s, body):
     day = store.q("SELECT count(*) n FROM submissions WHERE team=? AND at>?", (s["team"], _ago(86400)), one=True)["n"]
     if hour >= PER_HOUR or day >= PER_DAY:
         raise ValueError(f"At most {PER_HOUR} uploads an hour and {PER_DAY} a day. Test with evaluate.py in the meantime.")
-    sid = store.x("INSERT INTO submissions(team, filename, sha256, at, status) VALUES (?,?,?,?, 'queued')",
-                  (s["team"], filename, digest(code), now()))
-    with open(os.path.join(store.folder, "filters", f"{sid}.py"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(code)
+    work = os.path.join(store.folder, "incoming", secrets.token_hex(8))
+    os.makedirs(work)
+    try:
+        upload = os.path.join(work, "upload" + kind)
+        with open(upload, "wb") as f:
+            f.write(raw)
+        if kind == ".py":
+            folder = os.path.join(work, "team")
+            os.makedirs(folder)
+            shutil.copyfile(upload, os.path.join(folder, "filter.py"))
+        else:
+            try:
+                folder = scoring.unpack(upload, os.path.join(work, "team"))
+            except zipfile.BadZipFile:
+                raise ValueError("That is not a valid zip file.") from None
+        code = open(os.path.join(folder, "filter.py"), encoding="utf-8", errors="replace").read()
+        try:
+            compile(code, "filter.py", "exec")
+        except SyntaxError as exc:
+            raise ValueError(f"Python syntax error in filter.py, line {exc.lineno}: {exc.msg}") from None
+        if not re.search(r"^def correct\s*\(", code, re.M):
+            raise ValueError("filter.py needs a function: def correct(image, info):")
+        sid = store.x("INSERT INTO submissions(team, filename, sha256, at, status) VALUES (?,?,?,?, 'queued')",
+                      (s["team"], filename, hashlib.sha256(raw).hexdigest(), now()))
+        shutil.move(folder, os.path.join(store.folder, "filters", str(sid)))
+        shutil.move(upload, os.path.join(store.folder, "filters", f"{sid}.upload{kind}"))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     return {"ok": True, "submission": sid}
 
 
@@ -358,7 +382,9 @@ def admin_zip():
             folder = re.sub(r"[^\w.-]+", "_", t["name"])
             for label, x in (("best", best), ("latest", subs[0] if subs else None)):
                 if x:
-                    z.write(os.path.join(store.folder, "filters", f"{x['id']}.py"), f"{folder}/{label}_{x['id']}_{x['filename']}")
+                    original = glob.glob(os.path.join(store.folder, "filters", f"{x['id']}.upload.*"))
+                    if original:
+                        z.write(original[0], f"{folder}/{label}_{x['id']}_{x['filename']}")
             lines.append(",".join(['"%s"' % t["name"], '"%s"' % "; ".join(t["members"]), '"%s"' % t["contact"],
                                    str(best["id"]) if best else "", f"{best['result']['score']:.3f}" if best else "", str(subs[0]["id"]) if subs else ""]))
         z.writestr("teams.csv", "\n".join(lines) + "\n")
@@ -375,6 +401,26 @@ def admin_action(body):
     return {"ok": True}
 
 
+def self_test():
+    """Run a do-nothing filter through the sandbox once, so a server that cannot sandbox never starts."""
+    import tempfile
+    folder = tempfile.mkdtemp(prefix="filter_selftest_")
+    with open(os.path.join(folder, "filter.py"), "w") as f:
+        f.write("def correct(image, info):\n    return image\n")
+    os.chmod(folder, 0o755)
+    os.chmod(os.path.join(folder, "filter.py"), 0o644)
+    try:
+        test = TeamFilter(folder)
+        out = test(np.zeros((8, 8, 3), np.uint8), {"wells": {}, "radius": {}, "plastic": [226, 222, 216]})
+        test.close()
+        assert out.shape == (8, 8, 3)
+    except Exception as exc:
+        raise SystemExit(f"The sandbox does not work on this server: {exc}\n"
+                         "On Ubuntu 23.10 or newer, bubblewrap needs an AppArmor rule: see site/README.md (Install).") from None
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def build_app():
     global store
     store = Store(STATE)
@@ -384,6 +430,7 @@ def build_app():
         raise SystemExit("Set FILTER_SITE_ADMIN_PASSWORD (10+ characters)")
     if SANDBOX != "none" and not shutil.which("bwrap"):
         raise SystemExit("Install bubblewrap first (sudo apt install bubblewrap): uploaded code must run in a sandbox")
+    self_test()
     threading.Thread(target=worker, daemon=True, name="scoring").start()
 
     def api(fn, auth="team"):
@@ -392,7 +439,7 @@ def build_app():
                 body = {}
                 if request.method == "POST":
                     raw = await request.body()
-                    if len(raw) > MAX_FILE * 2:
+                    if len(raw) > 100_000:
                         raise ValueError("too large")
                     body = json.loads(raw or b"{}")
                 s = who(request) if auth else None
@@ -409,6 +456,22 @@ def build_app():
                 return JSONResponse({"error": str(exc) or type(exc).__name__}, status_code=400)
         return handler
 
+    async def upload_route(request: Request):
+        """The file itself is the request body (up to 50 MB), so a zip with a model needs no re-encoding."""
+        try:
+            s = who(request)
+            raw = b""
+            async for chunk in request.stream():
+                raw += chunk
+                if len(raw) > scoring.MAX_ZIP:
+                    raise ValueError("Up to 50 MB for a zip.")
+            out = await run_in_threadpool(submit, s, request.query_params.get("filename", ""), raw)
+            return JSONResponse(out)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=401)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc) or type(exc).__name__}, status_code=400)
+
     page = os.path.join(SITE, "static", "index.html")
     routes = [
         Route("/", lambda r: FileResponse(page, headers={"Cache-Control": "no-cache"})),
@@ -419,7 +482,7 @@ def build_app():
         Route("/api/signin", api(lambda _s, b, c: sign_in(b, c), auth=None), methods=["POST"]),
         Route("/api/signout", api(lambda s, _b, _c: sign_out(s)), methods=["POST"]),
         Route("/api/me", api(lambda s, _b, _c: my_team(s))),
-        Route("/api/submit", api(lambda s, b, _c: submit(s, b)), methods=["POST"]),
+        Route("/api/submit", upload_route, methods=["POST"]),
         Route("/api/admin/teams", api(lambda *_: admin_teams(), auth="admin")),
         Route("/api/admin/filters.zip", api(lambda *_: admin_zip(), auth="admin")),
         Route("/api/admin/action", api(lambda _s, b, _c: admin_action(b), auth="admin"), methods=["POST"]),
