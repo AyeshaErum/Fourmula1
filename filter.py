@@ -1,0 +1,125 @@
+"""Camera filter for the SDL plate: white balance on the bare plastic, and flags for spoiled wells.
+
+1. Light: the plastic between the wells is the one thing in the photo whose true colour is known. Its colour is read at
+   the 15 spots between four wells; spots that disagree with the rest (a hand, a shadow, the app's watermark) are dropped,
+   and one gain per channel brings the plastic back to its good-light colour. Gradients fitted to the plastic made
+   real photos worse (the plastic's pattern is the plate, not the light), so the gain is the same over the whole photo.
+2. Flags: each well gets 11 numbers that describe how uneven it is (share of pixels far from the well's own colour, the
+   centre, a middle band and eight sectors against the whole, spread of lightness) and whether the plastic around it
+   still looks like plastic. Small boosted trees (flags_model.npz, trained by train_flags.py) turn them into a yes/no.
+   The numbers never use the well's colour itself, so new paint colours are not mistaken for anomalies.
+"""
+import os
+
+import cv2
+import numpy as np
+
+WELLS = [f"{r}{c}" for r in "ABCD" for c in range(1, 7)]
+FLAG_THRESHOLD = 0.5
+_MODEL = {}
+
+
+# ------------------------------------------------------------------ light
+def plastic_gain(image, info, half=4):
+    """Per-channel gain that gives the bare plastic its good-light colour."""
+    wells = info["wells"]
+    spots = []
+    for row, below in zip("ABC", "BCD"):
+        for col in range(1, 6):
+            x, y = np.mean([wells[r + str(c)] for r in (row, below) for c in (col, col + 1)], axis=0).astype(int)
+            spots.append(np.median(image[y - half:y + half + 1, x - half:x + half + 1].reshape(-1, 3), axis=0))
+    spots = np.array(spots, np.float32)
+    lightness = _lab(spots)[:, 0]
+    plain = lightness >= lightness.max() - 12  # bare plastic is the brightest thing between the wells; a hand is darker
+    logs = np.log(np.maximum(spots[plain], 1))
+    dev = np.abs(logs - np.median(logs, axis=0)).max(axis=1)
+    keep = dev <= max(3 * 1.4826 * np.median(dev), 0.05)  # a shadow or text over a spot: leave it out
+    return np.array(info["plastic"], float) / np.exp(np.median(logs[keep], axis=0))
+
+
+def _lab(rgb):
+    return cv2.cvtColor(np.asarray(rgb, np.float32).reshape(-1, 1, 3) / 255, cv2.COLOR_RGB2LAB).reshape(-1, 3)
+
+
+# ------------------------------------------------------------------ flags
+def _spacing(wells):
+    return float(np.median([np.hypot(*np.subtract(wells[r + str(c + 1)], wells[r + str(c)])) for r in "ABCD" for c in range(1, 6)]))
+
+
+def _plastic_context(img, wells, half=4):
+    """For each well: how far the plastic spots around it (walls to its neighbours, corners) are from typical plastic."""
+    spots = {}
+    for r in range(4):
+        for c in range(6):
+            for dr, dc in ((0, 1), (1, 0), (1, 1)):
+                if r + dr > 3 or c + dc > 5:
+                    continue
+                cells = [(r, c), (r + dr, c + dc)] if dr + dc == 1 else [(r, c), (r, c + 1), (r + 1, c), (r + 1, c + 1)]
+                x, y = np.mean([wells["ABCD"[a] + str(b + 1)] for a, b in cells], axis=0).astype(int)
+                patch = cv2.cvtColor(img[y - half:y + half + 1, x - half:x + half + 1], cv2.COLOR_RGB2LAB)
+                spots[(r, c, dr, dc)] = (np.median(patch.reshape(-1, 3), axis=0), cells)
+    near = {}
+    for kind in ((0, 1), (1, 0), (1, 1)):
+        labs = np.array([lab for k, (lab, _) in spots.items() if k[2:] == kind])
+        typical = np.median(labs[labs[:, 0] >= labs[:, 0].max() - 12], axis=0)  # the brightest spots: bare plastic
+        for k, (lab, cells) in spots.items():
+            if k[2:] == kind:
+                for a, b in cells:
+                    near.setdefault("ABCD"[a] + str(b + 1), []).append(float(np.linalg.norm(lab - typical)))
+    return {w: [max(v), float(np.median(v)), min(v)] for w, v in near.items()}
+
+
+def well_features(img, info):
+    """img: white-balanced float32 RGB in 0..1. Returns {well: 11 numbers}."""
+    wells, radius = info["wells"], int(info["radius"]["A1"])
+    h, w = img.shape[:2]
+    m = int(0.47 * _spacing(wells)) + 1
+    out = {}
+    for name in WELLS:
+        x, y = wells[name]
+        x0, x1, y0, y1 = max(0, x - m), min(w, x + m + 1), max(0, y - m), min(h, y + m + 1)
+        lab = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_RGB2LAB)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        dx, dy = xx - x, yy - y
+        rr = np.hypot(dx, dy)
+        sector = np.minimum(((np.arctan2(dy, dx) + np.pi) / (2 * np.pi) * 8).astype(int), 7)
+        inside = rr <= radius
+        px = lab[inside]
+        med = np.median(px, axis=0)
+        d = np.linalg.norm(px - med, axis=1)
+        core = np.linalg.norm(np.median(lab[rr <= 0.35 * radius], axis=0) - med)
+        sectors = max(np.linalg.norm(np.median(lab[inside & (sector == s) & (rr > 0.3 * radius)], axis=0) - med) for s in range(8))
+        band = np.linalg.norm(np.median(lab[inside & (np.abs(dy) <= 0.3 * radius)], axis=0) - med)
+        iqr = np.subtract(*np.percentile(px[:, 0], [75, 25]))
+        out[name] = [(d > 15).mean(), (d > 30).mean(), (px[:, 0] > 95).mean(), (px[:, 0] < med[0] - 25).mean(),
+                     core, sectors, band, iqr]
+    for name, v in _plastic_context(img, wells).items():
+        out[name] += v
+    return out
+
+
+def _flag_probability(features):
+    """Boosted trees exported from scikit-learn (train_flags.py), evaluated with numpy."""
+    if not _MODEL:
+        _MODEL.update(np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flags_model.npz")))
+    m = _MODEL
+    X = np.log1p(np.asarray(features, float))
+    n_trees = m["feature"].shape[0]
+    node = np.zeros((n_trees, len(X)), int)
+    t = np.arange(n_trees)[:, None]
+    for _ in range(m["max_depth"].item() + 1):
+        f, thr, leaf = m["feature"][t, node], m["threshold"][t, node], m["is_leaf"][t, node]
+        go_left = X[np.arange(len(X))[None, :], f] <= thr
+        node = np.where(leaf, node, np.where(go_left, m["left"][t, node], m["right"][t, node]))
+    raw = m["baseline"].item() + m["value"][t, node].sum(axis=0)
+    return 1 / (1 + np.exp(-raw))
+
+
+# ------------------------------------------------------------------ the filter
+def correct(image, info):
+    gain = plastic_gain(image, info)
+    balanced = np.clip(image * gain, 0, 255)
+    features = well_features((balanced / 255).astype(np.float32), info)
+    p = _flag_probability([features[w] for w in WELLS])
+    flags = [w for w, pw in zip(WELLS, p) if pw > FLAG_THRESHOLD]
+    return (balanced + 0.5).astype(np.uint8), flags

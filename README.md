@@ -105,3 +105,30 @@ ranking comes from that test.
 - Your filter must work on a photo it has never seen: no lists of photos, file names or hashes.
 - Do not paint wells with a colour you looked up: the final test uses new recipes and new light.
 - One team, one account. Be kind to the server.
+
+## Our filter: `filter.py` + `flags_model.npz`
+
+Upload `submission.zip` (both files). Test it with `python evaluate.py submission.zip --hard`.
+
+**Light.** The plastic between the wells is the only thing in a photo whose true colour we know. We read it at the
+15 spots between four wells and keep only the brightest ones, because a hand, a shadow or text over a spot makes it
+darker. Spots that still disagree with the rest are dropped too. Then one gain per colour channel brings the plastic
+back to `[226, 222, 216]`. We tried fitting a light gradient across the plate as well: it made real photos worse,
+because the pattern in the plastic comes from the plate, not from the lamp.
+
+**Flags.** For each well we compute 11 numbers. They describe how uneven the inside of the well is (share of pixels far
+from the well's own colour, the centre, a middle band and eight sectors against the whole, spread of lightness) and
+whether the plastic around the well still looks like plastic. None of them uses the well's colour itself, so new paint
+colours are not taken for anomalies. Small boosted trees turn the numbers into yes/no. They were trained by
+`tools/train_flags.py` on the public photos with the scorer's own new light and planted anomalies (seeds 1 to 5), plus
+the real hand photo. The trees are stored in `flags_model.npz` and run with numpy alone. To retrain:
+`pip install scikit-learn`, then `python tools/train_flags.py`.
+
+| Score (lower is better) | Starter | Ours |
+|---|---|---|
+| Plain photos | 7.19 | 5.03 |
+| `--hard`, seeds 6, 7, 11 (not used in training) | 7.16, 7.93, 7.57 | 5.23, 6.20, 5.50 |
+
+Flags F1 is 0.99 to 1.00, Kept 104 %, and the slowest photo takes 0.2 s.
+Limits: the leaderboard's gamma change cannot be measured from a single white reference, and part of the Match error
+is real (paint settles and gets lighter, and a reused well was diluted).
