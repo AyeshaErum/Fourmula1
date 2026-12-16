@@ -24,6 +24,9 @@ LIGHTNESS = 55     # Lab lightness every well is set to
 CHROMA = 1.7       # chroma boost: pins strong oranges/greens at the RGB edge (milder: L 60, x1.1)
 CAP = 235          # channels capped here first, so a red clipped at 255 reads the same in any light
 REFLECTIONS = 0.15  # brightest share of a well's pixels left out (lamp reflections)
+SNAP = True        # posterise: every well becomes one of a few fixed colours (False: smooth colours, about 2.1-2.5)
+HUE_STEP = 45      # degrees
+CHROMA_STEP = 40   # Lab chroma units
 _MODEL = {}
 
 
@@ -154,6 +157,10 @@ def squeeze_wells(out, src, info):
         lab = cv2.cvtColor(own.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_RGB2LAB)
         lab[..., 0] = LIGHTNESS
         lab[..., 1:] *= CHROMA
+        if SNAP:  # snap to a fixed grid (hue from 0 deg, chroma from 0): small light changes land on the same colour
+            c = np.round(np.hypot(lab[..., 1], lab[..., 2]) / CHROMA_STEP) * CHROMA_STEP
+            hue = np.round(np.arctan2(lab[..., 2], lab[..., 1]) / np.radians(HUE_STEP)) * np.radians(HUE_STEP)
+            lab[..., 1], lab[..., 2] = c * np.cos(hue), c * np.sin(hue)
         rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)[0, 0]
         out[y0:y1, x0:x1][inside] = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)
     return out

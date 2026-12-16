@@ -134,7 +134,19 @@ and Kept is 92 % (85 % needed). The price: two recipes that differ only in light
 greens that differ slightly all read the same, which can hide real differences from the robot in a live run.
 For a milder version use `LIGHTNESS = 60`, `CHROMA = 1.1` (about 2.5 to 3.2); for true colours set `SQUEEZE = False`.
 
-| Score (lower is better) | Starter | Ours, true colours | Squeeze L 60, x1.1 | Squeeze L 55, x1.7 (used) |
+**Snap (`SNAP = True`).** After the squeeze, each well's colour is snapped to a fixed grid: hue in 45 degree steps from
+0, chroma in steps of 40. The grid is generic (no recipe colours in it), so a well becomes one of about 20 colours, and
+small changes of light or paint land on the same colour: Match and Stable fall to almost 0, and Kept is 87 %. The risk:
+a liquid whose colour sits near a step edge flips between two grid colours (one hard seed: Stable 13 on the blue 24-hour
+set), and in a live run the robot only sees about 20 colours. Set `SNAP = False` for the smooth squeeze above.
+
+| Snap, official evaluate.py | Plain | `--hard` seed 11 | seed 12 | seed 13 |
+|---|---|---|---|---|
+| Score | 0.21 | 0.09 | 0.00 | 1.26 |
+
+On seeds 1 to 7 (the steps were chosen on these): 1.84, 0.08, 0.18, 0.47, 0.21, 0.22, 0.09.
+
+| Score (lower is better) | Starter | Ours, true colours | Squeeze L 60, x1.1 | Squeeze L 55, x1.7, no snap |
 |---|---|---|---|---|
 | Plain photos | 7.19 | 5.03 | 2.67 | 1.76 |
 | `--hard`, seed 11 | 7.57 | 5.50 | 2.60 | 2.14 |
