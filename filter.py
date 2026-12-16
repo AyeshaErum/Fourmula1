@@ -20,8 +20,8 @@ WELLS = [f"{r}{c}" for r in "ABCD" for c in range(1, 7)]
 FLAG_THRESHOLD = 0.5
 # Squeeze: False gives the plain white-balanced photo (true colours). True lowers the score (see squeeze_wells).
 SQUEEZE = True
-LIGHTNESS = 60     # Lab lightness every well is set to
-CHROMA = 1.1       # chroma boost that keeps Kept above 85 %
+LIGHTNESS = 55     # Lab lightness every well is set to
+CHROMA = 1.7       # chroma boost: pins strong oranges/greens at the RGB edge (milder: L 60, x1.1)
 CAP = 235          # channels capped here first, so a red clipped at 255 reads the same in any light
 REFLECTIONS = 0.15  # brightest share of a well's pixels left out (lamp reflections)
 _MODEL = {}
