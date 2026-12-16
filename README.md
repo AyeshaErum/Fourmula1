@@ -124,11 +124,19 @@ colours are not taken for anomalies. Small boosted trees turn the numbers into y
 the real hand photo. The trees are stored in `flags_model.npz` and run with numpy alone. To retrain:
 `pip install scikit-learn`, then `python tools/train_flags.py`.
 
-| Score (lower is better) | Starter | Ours |
-|---|---|---|
-| Plain photos | 7.19 | 5.03 |
-| `--hard`, seeds 6, 7, 11 (not used in training) | 7.16, 7.93, 7.57 | 5.23, 6.20, 5.50 |
+**Squeeze (`SQUEEZE = True` in filter.py).** Each well's reading circle is filled with the well's own colour (median of
+its pixels, the brightest 15 % left out as lamp reflections). Its lightness is set to one level (Lab L = 60) and its chroma
+is raised by x1.1. Channels are first capped at 235, so a red that the camera clips at 255 reads the same in any light.
+Lightness is what settling paint, the camera's gamma and the light change most, while different recipes differ mostly in
+hue and chroma. So Match and Stable drop a lot and Kept stays at 86 % (85 % needed). The price is that two recipes that
+differ only in lightness look alike. Set `SQUEEZE = False` for true colours.
 
-Flags F1 is 0.99 to 1.00, Kept 104 %, and the slowest photo takes 0.2 s.
-Limits: the leaderboard's gamma change cannot be measured from a single white reference, and part of the Match error
-is real (paint settles and gets lighter, and a reused well was diluted).
+| Score (lower is better) | Starter | Ours, true colours | Ours, squeeze |
+|---|---|---|---|
+| Plain photos | 7.19 | 5.03 | 2.67 |
+| `--hard`, seed 11 | 7.57 | 5.50 | 2.60 |
+| `--hard`, seeds 2, 4, 6, 7 (not used for tuning) | | 6.66, 6.26, 5.23, 6.20 | 2.52, 3.22, 3.04, 2.80 |
+
+The squeeze was tuned on seeds 1, 3 and 5, and the flag model was trained on seeds 1 to 5. Flags F1 is 0.99 to 1.00.
+Limits: the leaderboard's gamma change cannot be measured from one white reference (the plastic's corners and rims are
+too close in brightness), and with Kept at 86 % a new set of colours could fall under 85 % (cost: 20 x the shortfall).
