@@ -155,6 +155,18 @@ points (the blue target is dark, and its lightness drifts), so dark wells share 
 
 Match is now about the size of the spread between the reference wells themselves (0.7 to 0.9).
 
+**On the leaderboard** (photos we do not have, new light, planted anomalies):
+
+| Upload | Score | Match | Stable | Kept | Flags |
+|---|---|---|---|---|---|
+| `MODE = "hue"` (this filter, 18 Dec) | 1.55 | 0.80 | 1.35 | 92 % | 0.97 |
+| `MODE = "snap"` (17 Dec) | 0.14 | 0.00 | 0.16 | 87 % | 0.97 |
+
+The board shows our best upload, 0.14, but **the filter we stand behind is the 1.55 one**. A Match of 0.00 is not
+possible for real paint: the challenge itself says wells of one recipe already differ by 1 to 2.5 ΔE00. The snap
+reached it by drawing the target and its near misses as the same colour, so in a live run the optimiser could not
+tell them apart. The hue filter's Match of 0.80 is honest and keeps those recipes apart.
+
 The sections below (squeeze, snap) describe `MODE = "snap"`: the lowest score, but it hides near-target differences
 from the robot.
 
