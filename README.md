@@ -124,6 +124,40 @@ colours are not taken for anomalies. Small boosted trees turn the numbers into y
 the real hand photo. The trees are stored in `flags_model.npz` and run with numpy alone. To retrain:
 `pip install scikit-learn`, then `python tools/train_flags.py`.
 
+**Colour of each well: `MODE = "hue"` (the default).** The robot must tell the target recipe from recipes close to
+it. On the orange run's finished plate (21 recipes, `data/production_orange/final-plate`) the camera puts the target
+(C2) 5 ΔE00 from its own reference wells but only 2.4 to 3 ΔE00 from wrong recipes (D1, B3, C6): lightness and chroma
+mislead. Hue does not: reference 44°, target 46°, the wrong recipes 31° to 38° or 65°, and one liquid moves only 1° to
+5° between photos. So each well's reading circle is filled with one colour (median of its pixels, brightest 15 % left
+out as lamp reflections, channels capped at 235) built like this:
+- lightness: one level (Lab L 60); wells darker than L 45 (browns, dark reds) are drawn at L 20;
+- chroma: snapped to steps of 40 (after x1.7) and drawn at 0, 30 or 50, never past what RGB can show;
+- hue: **kept exactly** for strong colours. Pale colours (chroma level 1) are snapped to 90° steps, because their hue
+  drifts 15° to 20° over 24 hours.
+
+If a colour does not fit in RGB, its chroma is lowered and its hue kept. The older snap clipped such colours to an RGB
+corner, and every orange became pure red.
+
+On the final plate: target 0.9 ΔE00 from its reference, 1.7 to 4.5 ΔE00 from the wrong oranges; no two different
+recipes read the same (before: 12 oranges, the target among them, were all (255, 0, 0)); Kept 95 % on that plate.
+Recipes the camera itself cannot tell apart (B1, B2, B5, D3: all about RGB 245, 50, 25) still read alike.
+`python experiments/final_plate_check.py` prints this and saves `experiments/final_plate_filter.png`.
+
+The price is on the leaderboard: about 1.3 instead of 0.15 (mean of 11 seeds; worst 1.52), because hue really drifts
+a little with the light and over 24 hours. Settings were chosen with `experiments/sweep_hue.py` (fast replay of
+scoring.py, `experiments/fast_eval.py`). Keeping the dark wells' own lightness separated browns better but cost 1 to 1.5
+points (the blue target is dark, and its lightness drifts), so dark wells share one lightness.
+
+| `MODE = "hue"`, official evaluate.py | Match | Stable | Kept | Flags | Score |
+|---|---|---|---|---|---|
+| Plain photos | 0.63 | 0.80 | 92 % | 1.00 | 1.04 |
+| `--hard`, seed 11 | 0.55 | 1.27 | 92 % | 1.00 | 1.20 |
+
+Match is now about the size of the spread between the reference wells themselves (0.7 to 0.9).
+
+The sections below (squeeze, snap) describe `MODE = "snap"`: the lowest score, but it hides near-target differences
+from the robot.
+
 **Squeeze (`SQUEEZE = True` in filter.py).** Each well's reading circle is filled with the well's own colour (median of
 its pixels, the brightest 15 % left out as lamp reflections). Its lightness is set to one level (Lab L = 55) and its chroma
 is raised by x1.7. Channels are first capped at 235, so a red that the camera clips at 255 reads the same in any light.
@@ -140,11 +174,21 @@ small changes of light or paint land on the same colour: Match and Stable fall t
 a liquid whose colour sits near a step edge flips between two grid colours (one hard seed: Stable 13 on the blue 24-hour
 set), and in a live run the robot only sees about 20 colours. Set `SNAP = False` for the smooth squeeze above.
 
-| Snap, official evaluate.py | Plain | `--hard` seed 11 | seed 12 | seed 13 |
-|---|---|---|---|---|
-| Score | 0.21 | 0.09 | 0.00 | 1.26 |
+**Dark wells and weak colours.** Two refinements of the snap, both generic (no recipe colours in them):
+- A well darker than Lab L 45 (browns, dark reds) is drawn at L 20 instead of 55. Without this, on a plate with many
+  colours (the orange run's finished plate: 21 recipes), browns, dark reds and oranges all became pure red: 6 colours
+  for 21 wells, Kept 75 %. Now they stay apart: Kept 97 to 99 % on that plate in any light, and 101 % overall.
+- A weak colour (snapped chroma 40 or less) is snapped to hue steps of 90 degrees (from 22.5) instead of 45: its hue
+  is noisy. The pale blues of the 24-hour blue recording used to flip between two hue steps (Stable 13 to 20 on some
+  seeds); now they do not.
 
-On seeds 1 to 7 (the steps were chosen on these): 1.84, 0.08, 0.18, 0.47, 0.21, 0.22, 0.09.
+| Snap, official evaluate.py | Plain | `--hard` seed 1 | seed 7 | seed 11 | seed 13 | seed 21 | seed 99 |
+|---|---|---|---|---|---|---|---|
+| Before the two refinements | 0.21 | 1.84 | 0.09 | 0.09 | 1.26 | 1.85 | |
+| Now | 0.21 | 0.21 | 0.09 | 0.09 | 0.14 | 0.22 | 0.09 |
+
+Over 12 seeds (plain, 1 to 7, 11, 12, 13, 21) the mean went from 0.53 to 0.16, the worst from 1.85 to 0.43, and the
+lowest Kept from 87 % to 101 %. Seed 99 was not used for tuning.
 
 | Score (lower is better) | Starter | Ours, true colours | Squeeze L 60, x1.1 | Squeeze L 55, x1.7, no snap |
 |---|---|---|---|---|

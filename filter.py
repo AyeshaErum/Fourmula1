@@ -8,8 +8,17 @@
    centre, a middle band and eight sectors against the whole, spread of lightness) and whether the plastic around it
    still looks like plastic. Small boosted trees (flags_model.npz, trained by train_flags.py) turn them into a yes/no.
    The numbers never use the well's colour itself, so new paint colours are not mistaken for anomalies.
-3. Squeeze (SQUEEZE = True): each well is filled with its own colour at one fixed lightness, chroma x1.1. It trades
-   lightness information for a lower score; set SQUEEZE = False for true colours.
+3. Squeeze (SQUEEZE = True): each well is filled with one colour of its own.
+   MODE "hue" (default): fixed lightness, a few chroma levels, and the well's exact hue for strong colours, so recipes
+   near the target stay apart for the robot (see _hue_colour). About 1.3 on the leaderboard's score.
+   MODE "snap": the well's colour at one fixed lightness, chroma x1.7, snapped to a
+   generic hue/chroma grid (about 0.15, but near-target oranges all become the same red).
+   Both trade lightness information for a lower score; set SQUEEZE = False for true colours.
+   Two refinements (used by both modes) keep different liquids apart and the same liquid together:
+   - dark wells (Lab L < DARK_CUT: browns, dark reds) are drawn dark, so on a plate with many colours they do not
+     merge with bright reds and oranges (Kept on the 21-colour final plate: 75 % -> 97 %);
+   - weak colours (snapped chroma <= WEAK_CHROMA) get wider hue steps: their hue is noisy, and pale blues used to flip
+     between two hue steps over 24 h (worst --hard seeds: 1.85 -> 0.22).
 """
 import os
 
@@ -27,6 +36,18 @@ REFLECTIONS = 0.15  # brightest share of a well's pixels left out (lamp reflecti
 SNAP = True        # posterise: every well becomes one of a few fixed colours (False: smooth colours, about 2.1-2.5)
 HUE_STEP = 45      # degrees
 CHROMA_STEP = 40   # Lab chroma units
+WEAK_CHROMA = 40   # snapped chroma at or below this is a weak colour: its hue is noisy ...
+WEAK_HUE_STEP = 90     # ... so it gets wider hue steps (degrees)
+WEAK_HUE_OFFSET = 22.5  # degrees
+DARK_CUT = 45      # Lab lightness: a well darker than this (brown, dark red) ...
+DARK_L = 20        # ... is drawn at this lightness instead of LIGHTNESS, so it stays apart from bright colours
+# MODE "hue" (default): strong colours keep their exact hue, so recipes near the target stay apart (see squeeze_wells).
+# MODE "snap": the older posterised version: lowest leaderboard score, but on the 21-colour final plate it draws 12
+# different orange recipes, the target among them, as the same pure red.
+MODE = "hue"
+HUE_LIGHTNESS = 60                  # "hue" mode: Lab lightness of every well that is not dark
+LEVEL_CHROMA = (0, 30, 50, 50, 50)  # "hue" mode: chroma drawn for each snapped chroma level (inside the RGB gamut)
+DARK_STEP = 0                       # "hue" mode: > 0 keeps a dark well's own lightness, rounded to this step
 _MODEL = {}
 
 
@@ -155,12 +176,53 @@ def squeeze_wells(out, src, info):
         bright = px.sum(axis=1)
         own = np.median(px[bright <= np.quantile(bright, 1 - REFLECTIONS)], axis=0)
         lab = cv2.cvtColor(own.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_RGB2LAB)
-        lab[..., 0] = LIGHTNESS
+        if MODE == "hue":
+            rgb = _hue_colour(lab)
+            out[y0:y1, x0:x1][inside] = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)
+            continue
+        dark = SNAP and lab[0, 0, 0] < DARK_CUT
+        lab[..., 0] = DARK_L if dark else LIGHTNESS
         lab[..., 1:] *= CHROMA
         if SNAP:  # snap to a fixed grid (hue from 0 deg, chroma from 0): small light changes land on the same colour
             c = np.round(np.hypot(lab[..., 1], lab[..., 2]) / CHROMA_STEP) * CHROMA_STEP
-            hue = np.round(np.arctan2(lab[..., 2], lab[..., 1]) / np.radians(HUE_STEP)) * np.radians(HUE_STEP)
+            angle = np.degrees(np.arctan2(lab[..., 2], lab[..., 1]))
+            step, offset = (WEAK_HUE_STEP, WEAK_HUE_OFFSET) if c.item() <= WEAK_CHROMA else (HUE_STEP, 0.0)
+            hue = np.radians(np.round((angle - offset) / step) * step + offset)
             lab[..., 1], lab[..., 2] = c * np.cos(hue), c * np.sin(hue)
         rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)[0, 0]
         out[y0:y1, x0:x1][inside] = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)
     return out
+
+
+def _hue_colour(lab):
+    """MODE "hue": one Lab colour (1x1x3) -> the RGB (0..1) drawn for the well.
+    Lightness: fixed (dark wells darker). Chroma: snapped to a level (x CHROMA, steps of CHROMA_STEP), drawn at
+    LEVEL_CHROMA[level]. Hue: kept exactly for strong colours, where it is what tells recipes apart (on the final plate
+    the target is 2 deg from its reference and 5-15 deg from the wrong recipes, while its lightness and chroma differ more
+    from the reference than from them). Weak colours (level 1) get WEAK_HUE_STEP steps: their hue drifts by 15-20 deg
+    over 24 h. The chroma is then lowered (hue kept) until the colour fits in RGB, so no two hues clip to the same corner."""
+    lab = lab.copy()
+    if lab[0, 0, 0] >= DARK_CUT:
+        lab[..., 0] = HUE_LIGHTNESS
+    else:
+        lab[..., 0] = round(float(lab[0, 0, 0]) / DARK_STEP) * DARK_STEP if DARK_STEP else DARK_L
+    level = int(min(round(float(np.hypot(lab[0, 0, 1], lab[0, 0, 2])) * CHROMA / CHROMA_STEP), len(LEVEL_CHROMA) - 1))
+    angle = float(np.degrees(np.arctan2(lab[0, 0, 2], lab[0, 0, 1])))
+    if level == 1:
+        angle = round((angle - WEAK_HUE_OFFSET) / WEAK_HUE_STEP) * WEAK_HUE_STEP + WEAK_HUE_OFFSET
+    a, b = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+
+    def rgb_at(c):
+        t = lab.copy()
+        t[0, 0, 1], t[0, 0, 2] = c * a, c * b
+        rgb = cv2.cvtColor(t, cv2.COLOR_LAB2RGB)[0, 0]
+        return rgb, bool(((rgb >= -0.002) & (rgb <= 1.002)).all())
+
+    rgb, fits = rgb_at(float(LEVEL_CHROMA[level]))
+    if fits:
+        return rgb
+    lo, hi = 0.0, float(LEVEL_CHROMA[level])  # largest chroma at this hue and lightness that fits in RGB
+    for _ in range(12):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if rgb_at(mid)[1] else (lo, mid)
+    return rgb_at(lo)[0]
