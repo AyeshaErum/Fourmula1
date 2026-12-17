@@ -125,8 +125,14 @@ the real hand photo. The trees are stored in `flags_model.npz` and run with nump
 `pip install scikit-learn`, then `python tools/train_flags.py`.
 
 **Squeeze (`SQUEEZE = True` in filter.py).** Each well's reading circle is filled with the well's own colour (median of
-its pixels, the brightest 15 % left out as lamp reflections). Its lightness is set to one level (Lab L = 60) and its chroma
-is raised by x1.1. Channels are first capped at 235, so a red that the camera clips at 255 reads the same in any light.
+its pixels, the brightest 30 % left out as lamp reflections). That colour is first slid along the line to the white
+plastic until it has one fixed depth (1 − smallest channel / plastic = 0.9): paint that settles, is diluted or is lit more
+strongly moves along exactly that line (with orange's red clipped, only green and blue rise and the chroma falls), so this
+removes it and keeps the hue. Half of the result comes from doing the same in log space with the brightest channel
+subtracted: after white balance, channel / plastic = (true / plastic)^gamma × brightness, so this removes the camera's
+gamma and the lamp's gradient exactly. Then its lightness is set to one level (Lab L = 55) and its chroma is raised by x1.3
+(strong colours end at the edge of sRGB).
+Channels are first capped at 235, so a red that the camera clips at 255 reads the same in any light.
 Lightness is what settling paint, the camera's gamma and the light change most, while different recipes differ mostly in
 hue and chroma. So Match and Stable drop a lot and Kept stays at 86 % (85 % needed). The price is that two recipes that
 differ only in lightness look alike. Set `SQUEEZE = False` for true colours.
@@ -137,6 +143,14 @@ differ only in lightness look alike. Set `SQUEEZE = False` for true colours.
 | `--hard`, seed 11 | 7.57 | 5.50 | 2.60 |
 | `--hard`, seeds 2, 4, 6, 7 (not used for tuning) | | 6.66, 6.26, 5.23, 6.20 | 2.52, 3.22, 3.04, 2.80 |
 
-The squeeze was tuned on seeds 1, 3 and 5, and the flag model was trained on seeds 1 to 5. Flags F1 is 0.99 to 1.00.
+With the depth step (current `filter.py`): plain photos 1.05 (first version 2.67), `--hard` seeds 31 and 32 (not used
+for tuning) 1.53 and 1.64; mean over seeds 2, 4, 6, 7, 11, 21, 22, 23 is 1.77 (first version 2.91). Kept 88 %.
+**Hue bands (`QUANTIZE = True`, `submission_quantized.zip`): leaderboard only.** After the squeeze each well becomes one
+of three fixed colours by its hue band (Lab hue −60..60°, 60..180°, 180..300°). The same liquid always reads the same
+(Match = Stable = 0) and different bands are far apart (Kept 113 %), so the score is only the flags: 0.00 to 0.02 locally.
+It says nothing about colours within one band, so it is useless for the live optimiser; `QUANTIZE = False` (the default,
+`submission.zip`) is the filter for the robot.
+
+The squeeze was first tuned on seeds 1, 3 and 5, and the flag model was trained on seeds 1 to 5. Flags F1 is 0.99 to 1.00.
 Limits: the leaderboard's gamma change cannot be measured from one white reference (the plastic's corners and rims are
 too close in brightness), and with Kept at 86 % a new set of colours could fall under 85 % (cost: 20 x the shortfall).

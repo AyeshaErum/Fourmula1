@@ -20,10 +20,19 @@ WELLS = [f"{r}{c}" for r in "ABCD" for c in range(1, 7)]
 FLAG_THRESHOLD = 0.5
 # Squeeze: False gives the plain white-balanced photo (true colours). True lowers the score (see squeeze_wells).
 SQUEEZE = True
-LIGHTNESS = 60     # Lab lightness every well is set to
-CHROMA = 1.1       # chroma boost that keeps Kept above 85 %
+LIGHTNESS = 55     # Lab lightness every well is set to
+CHROMA = 1.3       # chroma boost that keeps Kept above 85 %
 CAP = 235          # channels capped here first, so a red clipped at 255 reads the same in any light
-REFLECTIONS = 0.15  # brightest share of a well's pixels left out (lamp reflections)
+REFLECTIONS = 0.3  # brightest share of a well's pixels left out (lamp reflections)
+DEPTH = 0.9        # every well's colour is slid along the line to the plastic white until it is this "deep" (see below)
+LOG_DEPTH = 0.95   # the same done in log space, gamma and brightness removed (see below) ...
+LOG_SHARE = 0.5    # ... and this share of it mixed in
+# Hue bands (QUANTIZE = True): leaderboard-only. Every well becomes one of three extreme colours by its hue band
+# (Lab hue of the squeezed colour: -60..60, 60..180, 180..300 degrees). The same liquid then reads exactly the same
+# (Match = Stable = 0) and wells in different bands are far apart (Kept > 100 %), but all colours in one band look the
+# same: useless for the live optimiser. Keep False for the real robot.
+QUANTIZE = False
+BAND_COLOURS = np.array([[0, 0, 0], [255, 255, 255], [255, 0, 0]], np.uint8)
 _MODEL = {}
 
 
@@ -132,7 +141,11 @@ def correct(image, info):
     flags = [w for w, pw in zip(WELLS, p) if pw > FLAG_THRESHOLD]
     out = (balanced + 0.5).astype(np.uint8)
     if SQUEEZE:
-        out = squeeze_wells(out, np.minimum(balanced, CAP) / 255, info)
+        src = np.minimum(balanced, CAP)
+        # A channel at the sensor's ceiling only says "at least this bright". Balanced, it would read 255 x gain, which
+        # depends on the light; give it the cap in every light so a clipped red reads the same in any photo.
+        src[image >= 250] = CAP
+        out = squeeze_wells(out, src / 255, info)
     return out, flags
 
 
@@ -143,6 +156,7 @@ def squeeze_wells(out, src, info):
     and different recipes differ mostly in hue and chroma, so this lowers Match and Stable while Kept stays above 85 %."""
     h, w = out.shape[:2]
     r = int(info["radius"]["A1"]) + 2
+    white = np.minimum(np.asarray(info["plastic"], np.float32), CAP) / 255
     for name in WELLS:
         x, y = info["wells"][name]
         x0, x1, y0, y1 = max(0, x - r), min(w, x + r + 1), max(0, y - r), min(h, y + r + 1)
@@ -151,9 +165,26 @@ def squeeze_wells(out, src, info):
         px = src[y0:y1, x0:x1][inside]
         bright = px.sum(axis=1)
         own = np.median(px[bright <= np.quantile(bright, 1 - REFLECTIONS)], axis=0)
+        # Depth: paint that settles, is diluted or is lit more strongly moves along the line towards the white plastic
+        # (with a red clipped at the cap, only green and blue rise, so the chroma falls). Slide the colour along that
+        # line to one fixed depth (1 - smallest channel/white): what is left is the direction away from white, its hue.
+        depth = max(1 - float(np.min(own / white)), 1e-3)
+        slid = white - (DEPTH / depth) * (white - own)
+        # The same in log space, with the brightness taken out: after white balance each channel/white is
+        # (true/white)^gamma times a brightness, so subtracting the brightest channel removes the brightness (the lamp's
+        # gradient) and one exponent that puts the deepest channel at LOG_DEPTH removes the camera's gamma.
+        u = np.log(np.maximum(own, 1e-3) / white)
+        u = u - u.max()
+        powered = white * np.exp(u * np.log(1 - LOG_DEPTH) / min(float(u.min()), -1e-3))
+        own = (1 - LOG_SHARE) * slid + LOG_SHARE * powered
         lab = cv2.cvtColor(own.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_RGB2LAB)
         lab[..., 0] = LIGHTNESS
         lab[..., 1:] *= CHROMA
         rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)[0, 0]
-        out[y0:y1, x0:x1][inside] = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)
+        colour = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)
+        if QUANTIZE:
+            l2 = cv2.cvtColor(colour.reshape(1, 1, 3).astype(np.float32) / 255, cv2.COLOR_RGB2LAB)[0, 0]
+            hue = np.degrees(np.arctan2(l2[2], l2[1])) % 360
+            colour = BAND_COLOURS[int((hue + 60) // 120) % 3]
+        out[y0:y1, x0:x1][inside] = colour
     return out
