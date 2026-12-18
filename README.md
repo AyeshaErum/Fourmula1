@@ -1,3 +1,31 @@
+# RAINBOT colour filter (team Fourmula1): leaderboard 1.55
+
+**Run it:**
+
+```bash
+git clone https://github.com/AyeshaErum/Unstoppable
+cd Unstoppable
+pip install -r requirements.txt
+python evaluate.py submission.zip --hard     # scores our filter (filter.py + flags_model.npz)
+```
+
+**How it works (3 steps, `MODE = "hue"`, the default in `filter.py`):**
+1. **White balance:** scale R, G and B so the plate's white plastic reads `[226, 222, 216]`. The camera sees paint
+   colour × light colour, and the plastic tells us the light.
+2. **Flags:** a small tree model marks wells that look uneven (glare, a hand, a shadow, a pipette tip). It never looks at
+   the well's colour, so new paints are not taken for anomalies. F1 0.97 on the leaderboard.
+3. **One colour per well:** lightness is fixed and the exact hue is kept. Light, camera gamma and settling paint move
+   R, G and B together, which changes lightness but barely moves hue, and hue is what tells recipes apart.
+
+**Deliverables:** the video, slides and a 2-page summary are in [Deliverables/](Deliverables).
+
+Details and results: see [Our filter](#our-filter-filterpy--flags_modelnpz) below. The squeeze and snap sections further
+down describe an older mode (leaderboard 0.14) that we do not submit, because it merged near-target recipes into one
+colour. In `filter.py`, keep `SQUEEZE = True` (it switches step 3 on); `LIGHTNESS`, `CHROMA` and `SNAP` only apply to
+the old `MODE = "snap"`. The original challenge description follows.
+
+---
+
 # SDL Filter Challenge
 
 Build a **universal camera filter** for a self-driving lab. A robot (Opentrons OT-2) mixes red, yellow, blue and white
